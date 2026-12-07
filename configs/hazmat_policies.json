@@ -1,6 +1,7 @@
 {
   "version": 1,
   "circuit_breaker_open": false,
+  "filling_buffer_days": 7,
   "default_hydrotest_cycle_years": {
     "inert": 5,
     "flammable": 3,
@@ -38,6 +39,18 @@
       "effective_to_ts": "2026-12-20T00:00:00Z",
       "reason_code": "CORROSIVE_MANIFOLD_OVERHAUL",
       "priority": 90
+    },
+    {
+      "rule_id": "EMB-WUX-VALVE-DIN477-6",
+      "depot_code": "WUX-SPEC",
+      "species_code": "NH3",
+      "hazard_class": "corrosive",
+      "effective_from_ts": "2026-11-20T00:00:00Z",
+      "effective_to_ts": "2026-12-25T00:00:00Z",
+      "reason_code": "VALVE_EMBARGO_HOLD",
+      "priority": 130,
+      "scope_type": "valve",
+      "scope_value": "DIN-477-6"
     }
   ],
   "calibration_override": {

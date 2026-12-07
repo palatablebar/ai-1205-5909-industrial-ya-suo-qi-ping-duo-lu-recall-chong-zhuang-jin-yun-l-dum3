@@ -28,6 +28,8 @@ class RuleOverlapConflict:
     overlap_end_ts: str
     winning_rule_id: str
     conflict_code: str = "RULE_WINDOW_OVERLAP"
+    scope_dimension: str = "depot_species|depot_species"
+    scope_key: str = ""
 
 
 @dataclass(frozen=True)

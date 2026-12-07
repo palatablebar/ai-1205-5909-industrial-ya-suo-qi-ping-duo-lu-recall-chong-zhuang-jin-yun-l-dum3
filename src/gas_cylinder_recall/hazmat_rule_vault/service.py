@@ -7,9 +7,13 @@ from typing import Any
 
 from gas_cylinder_recall.core.gas_wal_store import ConfigBroadcastRecord, GasWalStore
 from gas_cylinder_recall.hazmat_rule_vault.contracts import (
+    EmbargoScopeConflict,
     HazmatPolicySnapshot,
+    PolicyDraftRejectedError,
+    PolicyValidationIssue,
     RulePublishResult,
 )
+from gas_cylinder_recall.hazmat_rule_vault.policy_validator import validate_policy_draft
 from gas_cylinder_recall.hazmat_rule_vault.rule_wal_vault import (
     HazmatRuleWalEngine,
     PolicyListener,
@@ -18,6 +22,8 @@ from gas_cylinder_recall.hazmat_rule_vault.rule_wal_vault import (
 
 class HazmatRuleVaultService:
     """Manages versioned filling embargo policies and config_hash broadcasts."""
+
+    PolicyDraftRejectedError = PolicyDraftRejectedError
 
     def __init__(self, db_path: str | Path) -> None:
         self._store = GasWalStore(db_path)
@@ -95,6 +101,7 @@ class HazmatRuleVaultService:
             "default_hydrotest_cycle_years": dict(current.default_hydrotest_cycle_years),
             "embargo_rules": [r.to_dict() for r in current.embargo_rules],
             "calibration_override": dict(current.calibration_override),
+            "filling_buffer_days": current.filling_buffer_days,
         }
         return self._engine.publish_with_optimistic_lock(
             expected_version=expected_version,
@@ -107,3 +114,16 @@ class HazmatRuleVaultService:
     def list_broadcast_history(self, limit: int = 20) -> list[ConfigBroadcastRecord]:
         """Return recent config_hash propagation log rows from SQLite WAL."""
         return self._store.list_broadcasts(limit=limit)
+
+    def list_active_conflicts(self) -> tuple[EmbargoScopeConflict, ...]:
+        """Return embargo overlap conflicts recorded against the active policy version."""
+        return self._engine.list_active_conflicts()
+
+    def list_rejections(self, limit: int = 20) -> list[dict[str, object]]:
+        """Return hard-rejected policy drafts with their validation issues."""
+        return self._engine.list_rejections(limit=limit)
+
+    @staticmethod
+    def validate_draft(raw_policy: dict[str, object]) -> tuple[PolicyValidationIssue, ...]:
+        """Run structural pre-publish validation without opening any WAL transaction."""
+        return validate_policy_draft(raw_policy)  # type: ignore[arg-type]

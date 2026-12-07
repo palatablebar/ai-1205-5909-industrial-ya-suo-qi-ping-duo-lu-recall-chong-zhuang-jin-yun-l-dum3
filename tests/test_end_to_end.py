@@ -201,13 +201,20 @@ class TestEndToEndGasCylinderRecall(unittest.TestCase):
                 self.assertEqual(pub["version"], 2)
                 self.assertNotEqual(pub["config_hash"], v1_hash)
 
-                # Stale publish with expected_version=1 must return 409 Conflict
+                # Stale publish with expected_version=1 must return 409 Conflict.
+                # The draft itself is structurally valid so validation passes and the
+                # optimistic version check (not the pre-publish validator) rejects it.
                 st_conflict, err_body = _http_json(
                     f"{base}/api/v1/gas/hazmat/publish",
                     method="POST",
                     body={
                         "expected_version": 1,
-                        "policy": {"circuit_breaker_open": False, "embargo_rules": []},
+                        "policy": {
+                            "circuit_breaker_open": False,
+                            "default_hydrotest_cycle_years": {"inert": 5},
+                            "embargo_rules": [],
+                            "calibration_override": {"rrf_k": 55},
+                        },
                     },
                 )
                 self.assertEqual(st_conflict, 409)

@@ -155,6 +155,40 @@ class GasWalStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_supply_journal_recorded ON supply_audit_journal(recorded_at DESC)"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS embargo_conflict_journal (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    version INTEGER NOT NULL,
+                    config_hash TEXT NOT NULL,
+                    rule_id_a TEXT NOT NULL,
+                    rule_id_b TEXT NOT NULL,
+                    scope_dimension TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    overlap_start_ts TEXT NOT NULL,
+                    overlap_end_ts TEXT NOT NULL,
+                    winning_rule_id TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    event_type TEXT NOT NULL DEFAULT 'PUBLISH'
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_embargo_conflict_version ON embargo_conflict_journal(version)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS policy_rejection_journal (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    expected_version INTEGER NOT NULL,
+                    change_note TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    issues_json TEXT NOT NULL,
+                    draft_hash TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL
+                )
+                """
+            )
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
@@ -203,6 +237,7 @@ class GasWalStore:
         payload: dict[str, Any],
         change_note: str = "initial-seed",
         actor: str = "system",
+        conflicts: tuple[dict[str, Any], ...] = (),
     ) -> RuleRevisionRow:
         """Seed version 1 if no revisions exist yet; otherwise return active revision."""
         conn = self._connect()
@@ -226,6 +261,7 @@ class GasWalStore:
                 """,
                 (1, config_hash, payload_json, change_note, actor, now_iso),
             )
+            self._insert_conflict_rows(conn, 1, config_hash, conflicts, now_iso, "BOOTSTRAP")
             conn.execute("COMMIT")
             return RuleRevisionRow(
                 version=1,
@@ -250,8 +286,13 @@ class GasWalStore:
         actor: str,
         target_modules: tuple[str, ...],
         event_type: str = "PUBLISH",
+        conflicts: tuple[dict[str, Any], ...] = (),
     ) -> tuple[RuleRevisionRow, ConfigBroadcastRecord]:
-        """Publish a new rule revision under BEGIN IMMEDIATE optimistic version lock."""
+        """Publish a new rule revision under BEGIN IMMEDIATE optimistic version lock.
+
+        Embargo scope conflicts detected in the new draft are written in the same
+        transaction so the active revision and its conflict ledger switch atomically.
+        """
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -292,6 +333,7 @@ class GasWalStore:
                 (next_version, config_hash, event_type, json.dumps(list(target_modules)), now_iso),
             )
             broadcast_id = int(cur.lastrowid)
+            self._insert_conflict_rows(conn, next_version, config_hash, conflicts, now_iso, event_type)
             conn.execute("COMMIT")
             rev = RuleRevisionRow(
                 version=next_version,
@@ -355,6 +397,15 @@ class GasWalStore:
                 (target_version, target["config_hash"], "ROLLBACK", json.dumps(list(target_modules)), now_iso),
             )
             broadcast_id = int(cur.lastrowid)
+            rollback_conflicts = self._load_conflict_payloads(conn, target_version)
+            self._insert_conflict_rows(
+                conn,
+                target_version,
+                str(target["config_hash"]),
+                rollback_conflicts,
+                now_iso,
+                "ROLLBACK",
+            )
             conn.execute("COMMIT")
             rev = RuleRevisionRow(
                 version=int(target["version"]),
@@ -377,6 +428,156 @@ class GasWalStore:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _insert_conflict_rows(
+        conn: sqlite3.Connection,
+        version: int,
+        config_hash: str,
+        conflicts: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+        now_iso: str,
+        event_type: str,
+    ) -> None:
+        """Insert embargo scope conflicts inside an already-open write transaction."""
+        for conflict in conflicts:
+            conn.execute(
+                """
+                INSERT INTO embargo_conflict_journal
+                (version, config_hash, rule_id_a, rule_id_b, scope_dimension, scope_key,
+                 overlap_start_ts, overlap_end_ts, winning_rule_id, recorded_at, event_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    version,
+                    config_hash,
+                    str(conflict["rule_id_a"]),
+                    str(conflict["rule_id_b"]),
+                    str(conflict["scope_dimension"]),
+                    str(conflict["scope_key"]),
+                    str(conflict["overlap_start_ts"]),
+                    str(conflict["overlap_end_ts"]),
+                    str(conflict["winning_rule_id"]),
+                    now_iso,
+                    event_type,
+                ),
+            )
+
+    @staticmethod
+    def _load_conflict_payloads(
+        conn: sqlite3.Connection,
+        version: int,
+    ) -> tuple[dict[str, Any], ...]:
+        """Reload conflict rows previously recorded for a revision (latest event wins)."""
+        rows = conn.execute(
+            """
+            SELECT rule_id_a, rule_id_b, scope_dimension, scope_key,
+                   overlap_start_ts, overlap_end_ts, winning_rule_id, MAX(id) AS max_id
+            FROM embargo_conflict_journal
+            WHERE version = ?
+            GROUP BY rule_id_a, rule_id_b, scope_key
+            ORDER BY max_id
+            """,
+            (version,),
+        ).fetchall()
+        return tuple(
+            {
+                "rule_id_a": str(r["rule_id_a"]),
+                "rule_id_b": str(r["rule_id_b"]),
+                "scope_dimension": str(r["scope_dimension"]),
+                "scope_key": str(r["scope_key"]),
+                "overlap_start_ts": str(r["overlap_start_ts"]),
+                "overlap_end_ts": str(r["overlap_end_ts"]),
+                "winning_rule_id": str(r["winning_rule_id"]),
+            }
+            for r in rows
+        )
+
+    def fetch_active_conflicts(self) -> list[dict[str, Any]]:
+        """Fetch conflict rows bound to the currently active rule revision."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT version FROM hazmat_rule_revisions WHERE is_active = 1 ORDER BY version DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return []
+            rows = conn.execute(
+                """
+                SELECT version, config_hash, rule_id_a, rule_id_b, scope_dimension, scope_key,
+                       overlap_start_ts, overlap_end_ts, winning_rule_id, recorded_at, event_type
+                FROM embargo_conflict_journal
+                WHERE version = ?
+                ORDER BY id ASC
+                """,
+                (int(row["version"]),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def record_policy_rejection(
+        self,
+        expected_version: int,
+        change_note: str,
+        actor: str,
+        issues: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+        draft_hash: str,
+    ) -> None:
+        """Persist a rejected policy draft (with all validation issues) for accountability."""
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO policy_rejection_journal
+                (expected_version, change_note, actor, issues_json, draft_hash, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(expected_version),
+                    change_note,
+                    actor,
+                    json.dumps(list(issues), ensure_ascii=False, sort_keys=True),
+                    draft_hash,
+                    utc_now_iso(),
+                ),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def fetch_policy_rejections(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Fetch recent rejected policy drafts newest-first."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, expected_version, change_note, actor, issues_json, draft_hash, recorded_at
+                FROM policy_rejection_journal
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            result: list[dict[str, Any]] = []
+            for r in rows:
+                result.append(
+                    {
+                        "id": int(r["id"]),
+                        "expected_version": int(r["expected_version"]),
+                        "change_note": str(r["change_note"]),
+                        "actor": str(r["actor"]),
+                        "issues": json.loads(r["issues_json"]),
+                        "draft_hash": str(r["draft_hash"]),
+                        "recorded_at": str(r["recorded_at"]),
+                    }
+                )
+            return result
         finally:
             conn.close()
 

@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from gas_cylinder_recall.cli import GasCylinderPipeline, serialize_outcome
 from gas_cylinder_recall.core.gas_wal_store import RuleNotFoundError, StaleRuleVersionError
+from gas_cylinder_recall.hazmat_rule_vault.contracts import PolicyDraftRejectedError
 
 REGISTERED_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "summary": "Liveness, WAL mode, and active config_hash"},
@@ -22,7 +23,7 @@ REGISTERED_ROUTES: tuple[dict[str, str], ...] = (
     {
         "method": "POST",
         "path": "/api/v1/gas/hazmat/publish",
-        "summary": "Publish hazmat embargo rules with optimistic lock",
+        "summary": "Publish hazmat embargo rules with optimistic lock and draft validation",
     },
     {
         "method": "POST",
@@ -30,6 +31,16 @@ REGISTERED_ROUTES: tuple[dict[str, str], ...] = (
         "summary": "Roll back hazmat embargo rules to prior version",
     },
     {"method": "GET", "path": "/api/v1/gas/journal/recent", "summary": "Fetch recent supply audit entries"},
+    {
+        "method": "GET",
+        "path": "/api/v1/gas/hazmat/conflicts",
+        "summary": "List wildcard/exact/lot/valve embargo conflicts of the active version",
+    },
+    {
+        "method": "GET",
+        "path": "/api/v1/gas/hazmat/rejections",
+        "summary": "List hard-rejected policy drafts with structural validation issues",
+    },
 )
 
 
@@ -111,6 +122,32 @@ class GasRecallRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if parsed.path == "/api/v1/gas/hazmat/conflicts":
+            with server.state_lock:
+                snap = server.pipeline.rule_vault.get_active_policy()
+                conflicts = [c.to_dict() for c in server.pipeline.rule_vault.list_active_conflicts()]
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "rule_version": snap.version,
+                    "config_hash": snap.config_hash,
+                    "count": len(conflicts),
+                    "conflicts": conflicts,
+                },
+            )
+            return
+
+        if parsed.path == "/api/v1/gas/hazmat/rejections":
+            qs = parse_qs(parsed.query)
+            limit = int(qs.get("limit", ["20"])[0])
+            with server.state_lock:
+                rejections = server.pipeline.rule_vault.list_rejections(limit=limit)
+            self._send_json(
+                HTTPStatus.OK,
+                {"count": len(rejections), "rejections": rejections},
+            )
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "NOT_FOUND", "path": parsed.path})
 
     def do_POST(self) -> None:
@@ -156,6 +193,15 @@ class GasRecallRequestHandler(BaseHTTPRequestHandler):
                 )
             except StaleRuleVersionError as exc:
                 self._send_json(HTTPStatus.CONFLICT, {"error": "STALE_VERSION", "detail": str(exc)})
+            except PolicyDraftRejectedError as exc:
+                self._send_json(
+                    HTTPStatus.UNPROCESSABLE_ENTITY,
+                    {
+                        "error": "POLICY_DRAFT_REJECTED",
+                        "detail": str(exc),
+                        "issues": [issue.to_dict() for issue in exc.issues],
+                    },
+                )
             except KeyError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "MISSING_FIELD", "detail": str(exc)})
             return

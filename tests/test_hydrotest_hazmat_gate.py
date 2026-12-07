@@ -19,6 +19,7 @@ def _make_snapshot(
     config_hash: str,
     rules: tuple[EmbargoRuleSpec, ...],
     circuit_breaker_open: bool = False,
+    filling_buffer_days: int = 0,
 ) -> HazmatPolicySnapshot:
     return HazmatPolicySnapshot(
         version=version,
@@ -27,6 +28,7 @@ def _make_snapshot(
         default_hydrotest_cycle_years={"inert": 5, "flammable": 3},
         embargo_rules=rules,
         calibration_override={"rrf_k": 60.0},
+        filling_buffer_days=filling_buffer_days,
     )
 
 
@@ -35,17 +37,19 @@ def _make_cylinder(
     depot: str = "WUX-SPEC",
     species: str = "AR",
     hazard: str = "inert",
-    last_ts: str = "2021-12-01T00:00:00Z",
+    last_ts: str = "2025-12-01T00:00:00Z",
     due_ts: str = "2026-12-01T00:00:00Z",
+    lot_code: str = "LOT-1",
+    valve_code: str = "CGA-580",
 ) -> DecodedCylinderRecord:
     return DecodedCylinderRecord(
         cylinder_id=cid,
-        lot_code="LOT-1",
+        lot_code=lot_code,
         depot_code=depot,
         species_code=species,
         purity_code="5N",
         volume_code="40L",
-        valve_code="CGA-580",
+        valve_code=valve_code,
         working_pressure_mpa=15.0,
         hazard_class=hazard,
         last_hydrotest_ts=last_ts,
@@ -132,7 +136,13 @@ class TestHydrotestHazmatGate(unittest.TestCase):
             priority=100,
         )
         gate = HydrotestHazmatGateService(_make_snapshot(1, "h1", (rule,)))
-        cyl = _make_cylinder(depot="SHA-CHEM", species="H2", hazard="flammable", due_ts="2029-01-01T00:00:00Z")
+        cyl = _make_cylinder(
+            depot="SHA-CHEM",
+            species="H2",
+            hazard="flammable",
+            last_ts="2026-06-01T00:00:00Z",
+            due_ts="2029-01-01T00:00:00Z",
+        )
 
         blocked = gate.evaluate_cylinder(cyl, query_ts="2026-12-05T11:59:59Z")
         released = gate.evaluate_cylinder(cyl, query_ts="2026-12-05T12:00:00Z")

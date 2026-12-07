@@ -61,6 +61,11 @@ $$S_{\text{BM25}}(q, d) = \sum_{t \in q} w_{f(t)} \cdot \text{IDF}(t) \cdot \fra
 | `ALL_BLOCKED_BY_HAZMAT` | 召回候选非空但 100% 被复检超期或禁运令拦截 | `deliverable_pool` 为空，完整保留 `blocked_intercepts` |
 | `OOD_QUERY_REJECTED` | 自由能高于阈值、未知奇异气体或非物理超高压 | 拒绝输出可配送池，记录拒识状态与自由能 |
 | `HYDROTEST_EXPIRED` | `query_ts >= next_hydrotest_due_ts`（含精确边界） | 门禁拦截并计入 `blocked_intercepts` |
-| `RULE_WINDOW_OVERLAP` | 同仓库同气种多条禁运区间 `[from, to)` 发生交集 | 标记冲突并按 `(-priority, rule_id)` 确定性裁决 |
+| `RULE_WINDOW_OVERLAP` | 适用域可相交（含通配 `*`×精确、批次、瓶阀）的多条禁运区间 `[from, to)` 发生交集 | 标记冲突并按 `(-priority, rule_id)` 确定性裁决，冲突随发布事务写入 `embargo_conflict_journal` |
 | `STALE_VERSION` | 乐观锁提交的 `expected_version != active_version` | 回滚事务并返回 HTTP `409 Conflict` |
 | `CONFIG_HASH_MISMATCH` | 下游门禁或台账收到与当前 `config_hash` 不符的请求 | 拒绝使用陈旧策略缓存并抛出校验异常 |
+| `POLICY_DRAFT_REJECTED` | 草稿含反转/不可解析窗口、缺失字段、重复 `rule_id`、非法范围等结构性硬错误 | 不开启版本事务，活动策略保持生效，拒绝事件（含全部问题与草稿哈希）写入 `policy_rejection_journal`，返回 HTTP `422` |
+| `HYDROTEST_ARCHIVE_DATE_INVALID` | 档案 `last_hydrotest_ts`/`next_hydrotest_due_ts` 缺失或不可解析 | 硬拦截，该瓶不得入选可配送池 |
+| `HYDROTEST_CYCLE_LIMIT_EXCEEDED` | 档案复检跨度 `due - last` 超过 `default_hydrotest_cycle_years[hazard]` 策略周期上限 | 硬拦截并计入 `blocked_intercepts` |
+| `FILLING_BUFFER_HOLD` | 查询时刻进入 `due - filling_buffer_days` 充装缓冲半开区间 `[due-buffer, due)` | 缓冲期内禁止入选，边界 `due-buffer` 时刻即拦截 |
+| `LOT_EMBARGO_HOLD` / `VALVE_EMBARGO_HOLD` | 批次（`scope_type=lot`）或瓶阀（`scope_type=valve`）禁运按明确 `scope_value` 命中气瓶 | 仅拦截显式范围内气瓶，范围外不受影响 |

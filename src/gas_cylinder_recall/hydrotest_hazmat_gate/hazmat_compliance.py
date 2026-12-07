@@ -1,27 +1,40 @@
-"""Half-open interval hydrotest validator and overlapping embargo detector."""
+"""Half-open interval hydrotest validator and wildcard-aware embargo adjudication."""
 
 from __future__ import annotations
 
-from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from gas_cylinder_recall.gas_grade_decoder.contracts import DecodedCylinderRecord
-from gas_cylinder_recall.hazmat_rule_vault.contracts import EmbargoRuleSpec, HazmatPolicySnapshot
+from gas_cylinder_recall.hazmat_rule_vault.contracts import (
+    WILDCARD_SCOPE,
+    EmbargoRuleSpec,
+    HazmatPolicySnapshot,
+)
+from gas_cylinder_recall.hazmat_rule_vault.embargo_scope import (
+    detect_embargo_conflicts,
+    domains_intersect,
+    parse_iso_utc,
+)
 from gas_cylinder_recall.hydrotest_hazmat_gate.contracts import (
     CylinderComplianceVerdict,
     RuleOverlapConflict,
 )
 
+LOT_SCOPE_REASON = "LOT_EMBARGO_HOLD"
+VALVE_SCOPE_REASON = "VALVE_EMBARGO_HOLD"
+
 
 def parse_utc_timestamp(ts_str: str) -> datetime:
     """Parse ISO-8601 timestamp normalized to UTC."""
-    normalized = ts_str.strip()
-    if normalized.endswith("Z"):
-        normalized = normalized[:-1] + "+00:00"
-    dt = datetime.fromisoformat(normalized)
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+    return parse_iso_utc(ts_str)
+
+
+def try_parse_utc_timestamp(ts_str: str) -> datetime | None:
+    """Return parsed UTC datetime or None when the archive timestamp is malformed."""
+    try:
+        return parse_iso_utc(ts_str)
+    except (ValueError, TypeError):
+        return None
 
 
 def in_half_open_interval(query_dt: datetime, start_ts: str, end_ts: str) -> tuple[bool, str]:
@@ -40,46 +53,22 @@ def in_half_open_interval(query_dt: datetime, start_ts: str, end_ts: str) -> tup
 def detect_overlapping_embargo_windows(
     rules: tuple[EmbargoRuleSpec, ...],
 ) -> tuple[RuleOverlapConflict, ...]:
-    """Detect overlapping [effective_from, effective_to) intervals per (depot, species)."""
-    grouped: dict[tuple[str, str], list[EmbargoRuleSpec]] = defaultdict(list)
-    for rule in rules:
-        grouped[(rule.depot_code, rule.species_code)].append(rule)
-
-    conflicts: list[RuleOverlapConflict] = []
-    for (depot, species), group in sorted(grouped.items()):
-        ordered = sorted(group, key=lambda r: (r.effective_from_ts, r.effective_to_ts, r.rule_id))
-        for i in range(len(ordered)):
-            r_a = ordered[i]
-            start_a = parse_utc_timestamp(r_a.effective_from_ts)
-            end_a = parse_utc_timestamp(r_a.effective_to_ts)
-            if end_a <= start_a:
-                continue
-            for j in range(i + 1, len(ordered)):
-                r_b = ordered[j]
-                start_b = parse_utc_timestamp(r_b.effective_from_ts)
-                end_b = parse_utc_timestamp(r_b.effective_to_ts)
-                if end_b <= start_b:
-                    continue
-                # Half-open intervals [start_a, end_a) and [start_b, end_b) overlap iff max(start) < min(end)
-                ov_start = max(start_a, start_b)
-                ov_end = min(end_a, end_b)
-                if ov_start < ov_end:
-                    winner = min(
-                        (r_a, r_b),
-                        key=lambda r: (-r.priority, r.rule_id),
-                    )
-                    conflicts.append(
-                        RuleOverlapConflict(
-                            depot_code=depot,
-                            species_code=species,
-                            rule_id_a=r_a.rule_id,
-                            rule_id_b=r_b.rule_id,
-                            overlap_start_ts=ov_start.isoformat().replace("+00:00", "Z"),
-                            overlap_end_ts=ov_end.isoformat().replace("+00:00", "Z"),
-                            winning_rule_id=winner.rule_id,
-                        )
-                    )
-    return tuple(conflicts)
+    """Detect scope-domain intersections (wildcard/exact, lot, valve) with overlap windows."""
+    vault_conflicts = detect_embargo_conflicts(rules)
+    return tuple(
+        RuleOverlapConflict(
+            depot_code=conflict.depot_code,
+            species_code=conflict.species_code,
+            rule_id_a=conflict.rule_id_a,
+            rule_id_b=conflict.rule_id_b,
+            overlap_start_ts=conflict.overlap_start_ts,
+            overlap_end_ts=conflict.overlap_end_ts,
+            winning_rule_id=conflict.winning_rule_id,
+            scope_dimension=conflict.scope_dimension,
+            scope_key=conflict.scope_key,
+        )
+        for conflict in vault_conflicts
+    )
 
 
 class CompiledCompliancePolicy:
@@ -89,48 +78,121 @@ class CompiledCompliancePolicy:
         self.snapshot = snapshot
         self.config_hash = snapshot.config_hash
         self.rule_version = snapshot.version
+        self.filling_buffer_days = max(int(snapshot.filling_buffer_days), 0)
+        self.cycle_limits_years = dict(snapshot.default_hydrotest_cycle_years)
         self.overlaps = detect_overlapping_embargo_windows(snapshot.embargo_rules)
-        self._rules_by_key: dict[tuple[str, str], list[EmbargoRuleSpec]] = defaultdict(list)
+        self._depot_species_rules: dict[tuple[str, str], list[EmbargoRuleSpec]] = {}
+        self._lot_rules: dict[str, list[EmbargoRuleSpec]] = {}
+        self._valve_rules: dict[str, list[EmbargoRuleSpec]] = {}
         for rule in snapshot.embargo_rules:
-            self._rules_by_key[(rule.depot_code, rule.species_code)].append(rule)
-        for key in self._rules_by_key:
-            self._rules_by_key[key].sort(key=lambda r: (-r.priority, r.rule_id))
+            if rule.scope_type == "lot":
+                self._lot_rules.setdefault(rule.scope_value, []).append(rule)
+            elif rule.scope_type == "valve":
+                self._valve_rules.setdefault(rule.scope_value, []).append(rule)
+            else:
+                self._depot_species_rules.setdefault(
+                    (rule.depot_code, rule.species_code), []
+                ).append(rule)
+        for bucket in (self._depot_species_rules, self._lot_rules, self._valve_rules):
+            for key in bucket:
+                bucket[key].sort(key=lambda r: (-r.priority, r.rule_id))
+
+    def _candidate_depot_species_rules(self, cylinder: DecodedCylinderRecord) -> list[EmbargoRuleSpec]:
+        candidates: list[EmbargoRuleSpec] = []
+        for depot_key in (cylinder.depot_code, WILDCARD_SCOPE):
+            for species_key in (cylinder.species_code, WILDCARD_SCOPE):
+                candidates.extend(self._depot_species_rules.get((depot_key, species_key), ()))
+        return candidates
+
+    def _candidate_scoped_rules(self, cylinder: DecodedCylinderRecord) -> list[EmbargoRuleSpec]:
+        """Lot and valve embargoes intercept only cylinders inside their explicit scope."""
+        scoped: list[EmbargoRuleSpec] = []
+        for rule in self._lot_rules.get(cylinder.lot_code, ()):
+            if (
+                domains_intersect(rule.depot_code, cylinder.depot_code)
+                and domains_intersect(rule.species_code, cylinder.species_code)
+            ):
+                scoped.append(rule)
+        for rule in self._valve_rules.get(cylinder.valve_code, ()):
+            if (
+                domains_intersect(rule.depot_code, cylinder.depot_code)
+                and domains_intersect(rule.species_code, cylinder.species_code)
+            ):
+                scoped.append(rule)
+        return scoped
+
+    def _evaluate_hydrotest(
+        self,
+        cylinder: DecodedCylinderRecord,
+        q_dt: datetime,
+        reasons: list[str],
+    ) -> None:
+        """Apply archive-date validity, cycle-limit cap, buffer, and half-open window checks."""
+        last_dt = try_parse_utc_timestamp(cylinder.last_hydrotest_ts)
+        due_dt = try_parse_utc_timestamp(cylinder.next_hydrotest_due_ts)
+        if last_dt is None or due_dt is None:
+            reasons.append("HYDROTEST_ARCHIVE_DATE_INVALID")
+            return
+
+        if due_dt <= last_dt:
+            reasons.append("HYDROTEST_INVALID_INTERVAL")
+            return
+
+        # Strategy cycle cap: archive retest span must not exceed hazard-class policy limit.
+        cycle_years = self.cycle_limits_years.get(cylinder.hazard_class)
+        if cycle_years is not None:
+            capped_due = self._add_years(last_dt, cycle_years)
+            if due_dt > capped_due:
+                reasons.append("HYDROTEST_CYCLE_LIMIT_EXCEEDED")
+
+        if q_dt < last_dt:
+            reasons.append("HYDROTEST_NOT_YET_EFFECTIVE")
+            return
+        if q_dt >= due_dt:
+            reasons.append("HYDROTEST_EXPIRED")
+            return
+
+        # Filling buffer: cylinders inside the pre-due safety buffer cannot be selected.
+        if self.filling_buffer_days > 0:
+            buffer_deadline = due_dt - timedelta(days=self.filling_buffer_days)
+            if q_dt >= buffer_deadline:
+                reasons.append("FILLING_BUFFER_HOLD")
+
+    @staticmethod
+    def _add_years(base_dt: datetime, years: int) -> datetime:
+        """Add calendar years with a Feb-29 fallback to Feb-28."""
+        candidate_year = base_dt.year + years
+        try:
+            return base_dt.replace(year=candidate_year)
+        except ValueError:
+            return base_dt.replace(year=candidate_year, day=28)
 
     def evaluate_cylinder(
         self,
         cylinder: DecodedCylinderRecord,
         query_ts: str,
     ) -> CylinderComplianceVerdict:
-        """Check hydrotest semi-open interval [last, due) and active embargo windows."""
+        """Check hydrotest constraints and all in-scope active embargo windows."""
         q_dt = parse_utc_timestamp(query_ts)
         reasons: list[str] = []
         matched_rules: list[str] = []
         overlap_flags: list[str] = []
 
-        valid_hydro, hydro_diag = in_half_open_interval(
-            q_dt,
-            cylinder.last_hydrotest_ts,
-            cylinder.next_hydrotest_due_ts,
-        )
-        if not valid_hydro:
-            if hydro_diag == "INVALID_INTERVAL":
-                reasons.append("HYDROTEST_INVALID_INTERVAL")
-            elif hydro_diag == "BEFORE_START":
-                reasons.append("HYDROTEST_NOT_YET_EFFECTIVE")
-            else:
-                reasons.append("HYDROTEST_EXPIRED")
+        self._evaluate_hydrotest(cylinder, q_dt, reasons)
 
         if self.snapshot.circuit_breaker_open and cylinder.hazard_class != "inert":
             reasons.append("CIRCUIT_BREAKER_HAZMAT_HOLD")
 
-        candidate_rules: list[EmbargoRuleSpec] = []
-        for depot_key in (cylinder.depot_code, "*"):
-            for species_key in (cylinder.species_code, "*"):
-                candidate_rules.extend(self._rules_by_key.get((depot_key, species_key), ()))
+        candidate_rules = self._candidate_depot_species_rules(cylinder)
+        candidate_rules.extend(self._candidate_scoped_rules(cylinder))
 
         active_rules: list[EmbargoRuleSpec] = []
         for rule in candidate_rules:
-            in_win, _ = in_half_open_interval(q_dt, rule.effective_from_ts, rule.effective_to_ts)
+            try:
+                in_win, _ = in_half_open_interval(q_dt, rule.effective_from_ts, rule.effective_to_ts)
+            except ValueError:
+                # Defensive: malformed windows are hard-rejected at publish time.
+                continue
             if in_win:
                 active_rules.append(rule)
 
@@ -138,17 +200,18 @@ class CompiledCompliancePolicy:
             active_rules.sort(key=lambda r: (-r.priority, r.rule_id))
             for rule in active_rules:
                 matched_rules.append(rule.rule_id)
-                if rule.reason_code not in reasons:
-                    reasons.append(rule.reason_code)
+                reason = rule.reason_code
+                if rule.scope_type == "lot" and reason == "HAZMAT_EMBARGO":
+                    reason = LOT_SCOPE_REASON
+                elif rule.scope_type == "valve" and reason == "HAZMAT_EMBARGO":
+                    reason = VALVE_SCOPE_REASON
+                if reason not in reasons:
+                    reasons.append(reason)
             if len(active_rules) > 1:
                 overlap_flags.append("RULE_WINDOW_OVERLAP")
 
         for conflict in self.overlaps:
-            if (
-                conflict.depot_code == cylinder.depot_code
-                and conflict.species_code == cylinder.species_code
-                and "RULE_WINDOW_OVERLAP" not in overlap_flags
-            ):
+            if self._conflict_applies(conflict, cylinder) and "RULE_WINDOW_OVERLAP" not in overlap_flags:
                 ov_in, _ = in_half_open_interval(q_dt, conflict.overlap_start_ts, conflict.overlap_end_ts)
                 if ov_in:
                     overlap_flags.append("RULE_WINDOW_OVERLAP")
@@ -171,3 +234,22 @@ class CompiledCompliancePolicy:
             config_hash=self.config_hash,
             rule_version=self.rule_version,
         )
+
+    @staticmethod
+    def _conflict_applies(conflict: RuleOverlapConflict, cylinder: DecodedCylinderRecord) -> bool:
+        """Return True if a persisted conflict's scope can cover the given cylinder."""
+        depot_ok = conflict.depot_code in ("", WILDCARD_SCOPE) or conflict.depot_code == cylinder.depot_code
+        species_ok = (
+            conflict.species_code in ("", WILDCARD_SCOPE) or conflict.species_code == cylinder.species_code
+        )
+        if not depot_ok or not species_ok:
+            return False
+        scope_key = conflict.scope_key or ""
+        segments = dict(
+            segment.split("=", 1) for segment in scope_key.split("|") if "=" in segment
+        )
+        lot_value = segments.get("lot", WILDCARD_SCOPE)
+        valve_value = segments.get("valve", WILDCARD_SCOPE)
+        lot_ok = lot_value in (WILDCARD_SCOPE, "") or lot_value == cylinder.lot_code
+        valve_ok = valve_value in (WILDCARD_SCOPE, "") or valve_value == cylinder.valve_code
+        return lot_ok and valve_ok
