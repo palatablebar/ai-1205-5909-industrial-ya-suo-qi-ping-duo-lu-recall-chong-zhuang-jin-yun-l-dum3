@@ -1,0 +1,22 @@
+services:
+  gas-cylinder-recall:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-18709}:8000"
+    environment:
+      PYTHONPATH: /app/src
+      GAS_DB_PATH: /app/var/gas_cylinder.db
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

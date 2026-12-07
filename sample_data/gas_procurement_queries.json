@@ -1,0 +1,42 @@
+[
+  {
+    "query_id": "Q-PROC-001",
+    "raw_query": "6N 高纯氮气 47L CGA-580 15MPa",
+    "target_depot": "SUZ-FAB1",
+    "requested_pressure_mpa": 15.0,
+    "query_ts": "2026-12-05T10:00:00Z",
+    "top_k": 5
+  },
+  {
+    "query_id": "Q-PROC-002",
+    "raw_query": "Ar 6.0 47L CGA580 20MPa",
+    "target_depot": "WUX-SPEC",
+    "requested_pressure_mpa": 20.0,
+    "query_ts": "2026-12-05T10:00:00Z",
+    "top_k": 5
+  },
+  {
+    "query_id": "Q-PROC-003",
+    "raw_query": "高纯氢气 H2 99.999% 40L CGA-350 15MPa",
+    "target_depot": "SHA-CHEM",
+    "requested_pressure_mpa": 15.0,
+    "query_ts": "2026-12-05T10:00:00Z",
+    "top_k": 5
+  },
+  {
+    "query_id": "Q-PROC-004",
+    "raw_query": "5% H2/Ar 混合标准气 8L CGA-350 12.5MPa",
+    "target_depot": "WUX-SPEC",
+    "requested_pressure_mpa": 12.5,
+    "query_ts": "2026-12-05T10:00:00Z",
+    "top_k": 5
+  },
+  {
+    "query_id": "Q-PROC-005",
+    "raw_query": "UHP Nitrogen 99.999% 40L QF-2 15MPa",
+    "target_depot": "SUZ-FAB1",
+    "requested_pressure_mpa": 15.0,
+    "query_ts": "2026-12-05T10:00:00Z",
+    "top_k": 5
+  }
+]

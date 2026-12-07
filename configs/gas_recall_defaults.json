@@ -1,0 +1,29 @@
+{
+  "sparse_recall": {
+    "bm25_k1": 1.4,
+    "bm25_b": 0.72,
+    "top_k": 15,
+    "field_weights": {
+      "species": 3.0,
+      "purity": 2.4,
+      "volume": 1.8,
+      "valve": 1.5,
+      "hazard_class": 1.2
+    }
+  },
+  "dense_recall": {
+    "embedding_dim": 24,
+    "top_k": 15,
+    "min_cosine_threshold": 0.15,
+    "pressure_scale_mpa": 30.0
+  },
+  "rrf_merger": {
+    "rrf_k": 60,
+    "sparse_weight": 1.0,
+    "dense_weight": 1.0,
+    "ips_eta": 0.65,
+    "calibration_temperature": 0.85,
+    "ood_energy_threshold": -1.35,
+    "top_k": 10
+  }
+}

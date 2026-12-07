@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "circuit_breaker_open": false,
+  "default_hydrotest_cycle_years": {
+    "inert": 5,
+    "flammable": 3,
+    "oxidizer": 3,
+    "corrosive": 2,
+    "toxic": 2
+  },
+  "embargo_rules": [
+    {
+      "rule_id": "EMB-SHA-H2-2026Q4",
+      "depot_code": "SHA-CHEM",
+      "species_code": "H2",
+      "hazard_class": "flammable",
+      "effective_from_ts": "2026-10-01T00:00:00Z",
+      "effective_to_ts": "2026-12-31T23:59:59Z",
+      "reason_code": "REGIONAL_FLAMMABLE_FILL_EMBARGO",
+      "priority": 100
+    },
+    {
+      "rule_id": "EMB-NB-SIH4-2026",
+      "depot_code": "NB-PORT",
+      "species_code": "SIH4_MIX",
+      "hazard_class": "toxic",
+      "effective_from_ts": "2026-06-01T00:00:00Z",
+      "effective_to_ts": "2027-01-01T00:00:00Z",
+      "reason_code": "PYROPHORIC_PORT_RESTRICTION",
+      "priority": 120
+    },
+    {
+      "rule_id": "EMB-WUX-NH3-MAINT",
+      "depot_code": "WUX-SPEC",
+      "species_code": "NH3",
+      "hazard_class": "corrosive",
+      "effective_from_ts": "2026-11-15T00:00:00Z",
+      "effective_to_ts": "2026-12-20T00:00:00Z",
+      "reason_code": "CORROSIVE_MANIFOLD_OVERHAUL",
+      "priority": 90
+    }
+  ],
+  "calibration_override": {
+    "rrf_k": 60,
+    "ips_eta": 0.65,
+    "calibration_temperature": 0.85,
+    "ood_energy_threshold": -1.35
+  }
+}

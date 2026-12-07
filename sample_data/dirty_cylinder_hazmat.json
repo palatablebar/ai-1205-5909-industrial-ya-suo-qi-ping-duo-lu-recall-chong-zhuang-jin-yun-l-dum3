@@ -1,0 +1,76 @@
+{
+  "alias_permutation_cases": [
+    {
+      "case_id": "DIRTY-ALIAS-01",
+      "pairs_forward": [
+        ["99.999% 氮气", "N2-5N"],
+        ["UHP-N2", "5N 氮气"],
+        ["N2 5.0", "UHP-N2"],
+        ["QF2A", "QF-2A"],
+        ["CGA580", "CGA-580"]
+      ],
+      "query": "N2 5.0 40升 QF2A 15MPa"
+    }
+  ],
+  "boundary_hydrotest_cases": [
+    {
+      "case_id": "DIRTY-BOUNDARY-EXACT-DUE",
+      "cylinder_id": "CYL-WUX-004",
+      "query": "Argon 5N 40L DIN-477-6 15MPa",
+      "query_ts": "2026-12-01T00:00:00Z",
+      "expected_blocked": true,
+      "expected_reason": "HYDROTEST_EXPIRED"
+    }
+  ],
+  "overlapping_embargo_rules": [
+    {
+      "rule_id": "EMB-OVERLAP-A",
+      "depot_code": "SUZ-FAB1",
+      "species_code": "N2",
+      "hazard_class": "inert",
+      "effective_from_ts": "2026-12-01T00:00:00Z",
+      "effective_to_ts": "2026-12-15T00:00:00Z",
+      "reason_code": "FAB_SHUTDOWN_INSPECTION",
+      "priority": 80
+    },
+    {
+      "rule_id": "EMB-OVERLAP-B",
+      "depot_code": "SUZ-FAB1",
+      "species_code": "N2",
+      "hazard_class": "inert",
+      "effective_from_ts": "2026-12-10T00:00:00Z",
+      "effective_to_ts": "2026-12-25T00:00:00Z",
+      "reason_code": "VALVE_LOT_RECALL_HOLD",
+      "priority": 110
+    }
+  ],
+  "degraded_queries": [
+    {
+      "query_id": "DIRTY-OOD-01",
+      "raw_query": "XX-999 PLASMA-UNOBTANIUM 888L ISO-9999 999MPa",
+      "target_depot": "SUZ-FAB1",
+      "requested_pressure_mpa": 999.0,
+      "query_ts": "2026-12-05T10:00:00Z",
+      "top_k": 5,
+      "expected_status": "OOD_QUERY_REJECTED"
+    },
+    {
+      "query_id": "DIRTY-ALL-BLOCKED-01",
+      "raw_query": "100ppm SiH4/N2 8L CGA-350 10MPa",
+      "target_depot": "NB-PORT",
+      "requested_pressure_mpa": 10.0,
+      "query_ts": "2026-12-05T10:00:00Z",
+      "top_k": 5,
+      "expected_status": "ALL_BLOCKED_BY_HAZMAT"
+    },
+    {
+      "query_id": "DIRTY-EMPTY-POOL-01",
+      "raw_query": "6N 氮气 47L CGA-580 15MPa",
+      "target_depot": "UNKNOWN-DEPOT-99",
+      "requested_pressure_mpa": 15.0,
+      "query_ts": "2026-12-05T10:00:00Z",
+      "top_k": 5,
+      "expected_status": "EMPTY_CANDIDATE_POOL"
+    }
+  ]
+}
